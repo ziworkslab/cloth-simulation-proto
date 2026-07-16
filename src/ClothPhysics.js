@@ -28,6 +28,7 @@ export class ClothPhysics {
     this.vel = new Float32Array(this.numParticles * 3); // 速度
     this.invMass = new Float32Array(this.numParticles); // 逆質量 (0 = 固定)
     this.normals = new Float32Array(this.numParticles * 3); // 法線 (風・描画用)
+    this.uvs = new Float32Array(this.numParticles * 2); // テクスチャ座標
 
     const massPerParticle = totalMass / this.numParticles;
     const invM = massPerParticle > 0 ? 1.0 / massPerParticle : 0.0;
@@ -52,6 +53,9 @@ export class ClothPhysics {
         this.restPositions[id * 3 + 1] = y;
         this.restPositions[id * 3 + 2] = z;
         this.invMass[id] = invM;
+        // UV: グリッド位置を 0..1 に正規化 (v は上を 1 にする)
+        this.uvs[id * 2] = i / numX;
+        this.uvs[id * 2 + 1] = 1 - j / numY;
       }
     }
 

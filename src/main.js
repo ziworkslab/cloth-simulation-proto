@@ -14,6 +14,7 @@ import GUI from "lil-gui";
 import { ClothPhysics } from "./ClothPhysics.js";
 import { Wind } from "./Wind.js";
 import { Grabber } from "./Grabber.js";
+import { createFabricTextures } from "./FabricTexture.js";
 
 // ---------------------------------------------------------------------------
 // シーン基本セットアップ
@@ -245,13 +246,23 @@ const params = {
   windDirZ: 0.3,
   sphereObstacle: false,
   pinEditMode: false,
+  // 生地テクスチャ
+  useTexture: true,
+  weaveTiling: 18, // 生地の織り目の細かさ (布全体での繰り返し回数)
+  normalStrength: 0.6, // 法線マップの凹凸の強さ
+  useColorMap: false, // 織り目の微細な明暗
   reset: () => cloth.reset(),
 };
 
+// 手続き的に生成した生地テクスチャ (法線 / ラフネス / カラー)
+const fabric = createFabricTextures({ size: 256, threads: 8, bumpStrength: 2.2 });
+for (const t of [fabric.normalMap, fabric.roughnessMap, fabric.colorMap]) {
+  t.anisotropy = 8; // ミップ斜め視でのボケを軽減
+}
+
 // サテン/シルク表現: sheen で布特有の柔らかい光沢、環境マップの反射で
-// なめらかな絹の質感を出す。
-// ※ anisotropy(異方性)は接線属性(tangent)が必要で、UV/接線を持たない
-//   この布メッシュでは NaN を生む (Bloom で黒い箱になる) ため使わない。
+// なめらかな絹の質感を出す。生地の織り目は法線マップ + ラフネスマップで表現。
+// ※ material.anisotropy(異方性ハイライト)は接線属性が必要なため未使用。
 const clothMaterial = new THREE.MeshPhysicalMaterial({
   color: params.clothColor,
   roughness: 0.45,
@@ -261,7 +272,29 @@ const clothMaterial = new THREE.MeshPhysicalMaterial({
   sheenRoughness: 0.35,
   sheenColor: new THREE.Color(0xffffff),
   envMapIntensity: 0.45,
+  normalMap: fabric.normalMap,
+  normalScale: new THREE.Vector2(params.normalStrength, params.normalStrength),
+  roughnessMap: fabric.roughnessMap,
 });
+
+// 生地テクスチャの有効/無効・タイリングをまとめて反映する
+function applyFabricSettings() {
+  const on = params.useTexture;
+  clothMaterial.normalMap = on ? fabric.normalMap : null;
+  clothMaterial.roughnessMap = on ? fabric.roughnessMap : null;
+  clothMaterial.map = on && params.useColorMap ? fabric.colorMap : null;
+  clothMaterial.normalScale.set(params.normalStrength, params.normalStrength);
+
+  // 縦横比に合わせて繰り返し回数を補正し、織り目が伸びないようにする
+  const rep = params.weaveTiling;
+  const repX = rep * (clothCfg.numX / clothCfg.numY);
+  const repY = rep;
+  for (const t of [fabric.normalMap, fabric.roughnessMap, fabric.colorMap]) {
+    t.repeat.set(repX, repY);
+  }
+  clothMaterial.needsUpdate = true;
+}
+applyFabricSettings();
 
 function buildCloth() {
   // 既存メッシュを破棄
@@ -283,6 +316,7 @@ function buildCloth() {
   clothGeometry = new THREE.BufferGeometry();
   clothGeometry.setAttribute("position", new THREE.BufferAttribute(cloth.pos, 3));
   clothGeometry.setAttribute("normal", new THREE.BufferAttribute(cloth.normals, 3));
+  clothGeometry.setAttribute("uv", new THREE.BufferAttribute(cloth.uvs, 2));
   clothGeometry.setIndex(new THREE.BufferAttribute(cloth.indices, 1));
   clothGeometry.computeBoundingSphere();
   clothGeometry.computeBoundingBox();
@@ -326,6 +360,9 @@ function buildCloth() {
   scene.add(pinMarkers);
 
   grabber = new Grabber(camera, renderer, cloth, clothMesh);
+
+  // 布の縦横比が変わったのでテクスチャのタイリングを合わせ直す
+  applyFabricSettings();
 }
 
 // 固定点マーカーの座標を現在のピン状態に合わせて更新する
@@ -416,6 +453,12 @@ fCloth.add(params, "showWireframe").name("ワイヤーフレーム").onChange((v
   wireMesh.visible = v;
 });
 
+const fTexture = fCloth.addFolder("生地テクスチャ");
+fTexture.add(params, "useTexture").name("有効").onChange(applyFabricSettings);
+fTexture.add(params, "normalStrength", 0, 2, 0.01).name("凹凸の強さ").onChange(applyFabricSettings);
+fTexture.add(params, "weaveTiling", 2, 60, 1).name("織り目の細かさ").onChange(applyFabricSettings);
+fTexture.add(params, "useColorMap").name("織り目の明暗").onChange(applyFabricSettings);
+
 const fWind = gui.addFolder("風");
 fWind.add(params, "windEnabled").name("有効").onChange((v) => (wind.enabled = v));
 fWind.add(params, "windStrength", 0, 30, 0.1).name("強さ").onChange((v) => (wind.strength = v));
@@ -449,7 +492,7 @@ updateWindDir();
 //   OutputPass が最後にトーンマッピングと色空間変換を行う。
 // ---------------------------------------------------------------------------
 const post = {
-  enabled: true,
+  enabled: false,
   bloom: true,
   bloomStrength: 0.32,
   bloomRadius: 0.5,
@@ -556,6 +599,8 @@ function applySilkRibbon() {
   floorGroup.setVisible(false);
   overlays.show = false; // 風向き矢印・ピンマーカーを隠してクリーンな絵に
   renderer.toneMappingExposure = 1.0;
+  post.enabled = true; // シネマティックなのでポスト処理を有効化
+  syncPostToggles();
 
   camera.position.set(0.2, 0.3, 5.2);
   controls.target.set(0, -0.1, 0);
@@ -580,6 +625,8 @@ function applySandbox() {
   floorGroup.setVisible(true);
   overlays.show = true;
   renderer.toneMappingExposure = 1.0;
+  post.enabled = false; // サンドボックスはポスト処理オフ
+  syncPostToggles();
 
   camera.position.set(0, 0.5, 4.5);
   controls.target.set(0, -0.2, 0);
