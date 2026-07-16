@@ -15,6 +15,7 @@ import { ClothPhysics } from "./ClothPhysics.js";
 import { Wind } from "./Wind.js";
 import { Grabber } from "./Grabber.js";
 import { createFabricTextures } from "./FabricTexture.js";
+import { ClothCollision } from "./ClothCollision.js";
 
 // ---------------------------------------------------------------------------
 // シーン基本セットアップ
@@ -136,8 +137,21 @@ let cloth, clothMesh, clothGeometry, grabber, wireMesh;
 let pinMarkers, pinMarkerGeometry; // 固定点を示す黄色いマーカー
 const wind = new Wind();
 
-// 布メッシュの分割数と間隔 (解像度スライダ / プリセットが更新する)
-const clothCfg = { numX: 40, numY: 40, spacing: 2.0 / 40 };
+// 追加の布 (布同士の衝突デモ用)。主布 cloth に対する副次的な布。
+const extraCloths = [];
+const extraRenders = []; // { cloth, geometry, mesh }
+
+// 粒子衝突ソルバと設定
+const collisionSolver = new ClothCollision();
+const collision = {
+  selfCollision: true, // 自己衝突
+  clothCollision: true, // 布同士の衝突 (副布があるとき)
+  thicknessScale: 1.0, // 厚み = 質点間隔 × この倍率
+  friction: 0.06, // 接触摩擦
+};
+
+// 布メッシュの分割数・間隔・向き (解像度スライダ / プリセットが更新する)
+const clothCfg = { numX: 40, numY: 40, spacing: 2.0 / 40, plane: "xy", origin: [0, 0, 0] };
 
 // 風向き矢印・ピンマーカー等のオーバーレイ表示 (シネマティック時は非表示)
 const overlays = { show: true };
@@ -303,11 +317,14 @@ function buildCloth() {
     clothGeometry.dispose();
   }
   if (wireMesh) scene.remove(wireMesh);
+  clearExtraCloths(); // 主布を作り直すときは副布も消す
 
   cloth = new ClothPhysics({
     numX: clothCfg.numX,
     numY: clothCfg.numY,
     spacing: clothCfg.spacing,
+    plane: clothCfg.plane,
+    origin: clothCfg.origin,
     totalMass: 1.0,
   });
   cloth.floorY = FLOOR_Y;
@@ -365,6 +382,68 @@ function buildCloth() {
   applyFabricSettings();
 }
 
+// --- 副布 (布同士の衝突デモ用) ---------------------------------------------
+
+// 布物理オブジェクトから three.js メッシュを作って scene に追加する
+function addExtraCloth(clothObj, color) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(clothObj.pos, 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(clothObj.normals, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(clothObj.uvs, 2));
+  geo.setIndex(new THREE.BufferAttribute(clothObj.indices, 1));
+  geo.computeBoundingSphere();
+
+  // 主布マテリアルを複製して色だけ変える (見分けやすく)
+  const mat = clothMaterial.clone();
+  mat.color = new THREE.Color(color);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+
+  clothObj.computeNormals();
+  extraCloths.push(clothObj);
+  extraRenders.push({ cloth: clothObj, geometry: geo, mesh });
+}
+
+function clearExtraCloths() {
+  for (const r of extraRenders) {
+    scene.remove(r.mesh);
+    r.geometry.dispose();
+    r.mesh.material.dispose();
+  }
+  extraCloths.length = 0;
+  extraRenders.length = 0;
+}
+
+// --- ワールド更新 (全布を歩調を合わせてステップし衝突を挟む) -----------------
+
+function stepWorld(dt, substeps) {
+  if (!(dt > 0) || substeps < 1) return;
+  const list = extraCloths.length ? [cloth, ...extraCloths] : [cloth];
+  const sdt = dt / substeps;
+  const w = wind.enabled ? wind : null;
+  const thickness = clothCfg.spacing * collision.thicknessScale;
+  const doCollision =
+    collision.selfCollision || (collision.clothCollision && list.length > 1);
+
+  for (let s = 0; s < substeps; s++) {
+    for (const c of list) c.preSolve(sdt, w);
+    for (const c of list) c.solveConstraints(sdt);
+    if (doCollision) {
+      collisionSolver.resolve(list, {
+        thickness,
+        friction: collision.friction,
+        self: collision.selfCollision,
+        between: collision.clothCollision,
+      });
+    }
+    for (const c of list) c.postSolve(sdt);
+  }
+  for (const c of list) c.computeNormals();
+}
+
 // 固定点マーカーの座標を現在のピン状態に合わせて更新する
 function updatePinMarkers() {
   pinMarkers.visible = overlays.show;
@@ -383,19 +462,27 @@ function updatePinMarkers() {
   pinMarkerGeometry.attributes.position.needsUpdate = true;
 }
 
-function applyParamsToCloth() {
-  cloth.bendCompliance = params.bendCompliance;
-  cloth.stretchCompliance = params.stretchCompliance;
-  cloth.shearCompliance = params.shearCompliance;
-  cloth.gravity[1] = -params.gravity;
-  cloth.velDamping = params.damping;
-  cloth.setPinMode(params.pinMode);
-  cloth.sphere = params.sphereObstacle
+// 指定した布に共通パラメータ (compliance/重力/減衰/床/球) を適用する。
+// ピンモードは布ごとに異なりうるので、pinMode を渡さなければ触らない。
+function applyParamsToClothObj(c, { pinMode } = {}) {
+  c.bendCompliance = params.bendCompliance;
+  c.stretchCompliance = params.stretchCompliance;
+  c.shearCompliance = params.shearCompliance;
+  c.gravity[1] = -params.gravity;
+  c.velDamping = params.damping;
+  c.floorY = FLOOR_Y;
+  if (pinMode !== undefined) c.setPinMode(pinMode);
+  c.sphere = params.sphereObstacle
     ? {
         center: [sphereMesh.position.x, sphereMesh.position.y, sphereMesh.position.z],
         radius: sphereRadius,
       }
     : null;
+}
+
+function applyParamsToCloth() {
+  applyParamsToClothObj(cloth, { pinMode: params.pinMode });
+  for (const c of extraCloths) applyParamsToClothObj(c);
 }
 
 buildCloth();
@@ -478,6 +565,12 @@ fObstacle.add(params, "sphereObstacle").name("球体").onChange((v) => {
   sphereMesh.visible = v;
   applyParamsToCloth();
 });
+
+const fCollision = gui.addFolder("衝突");
+fCollision.add(collision, "selfCollision").name("自己衝突");
+fCollision.add(collision, "clothCollision").name("布同士");
+fCollision.add(collision, "thicknessScale", 0.5, 3, 0.05).name("厚み (×間隔)");
+fCollision.add(collision, "friction", 0, 0.5, 0.01).name("摩擦");
 
 function updateWindDir() {
   wind.direction[0] = params.windDirX;
@@ -575,6 +668,8 @@ function applySilkRibbon() {
   clothCfg.numX = 96;
   clothCfg.numY = 30;
   clothCfg.spacing = 0.05;
+  clothCfg.plane = "xy";
+  clothCfg.origin = [0, 0, 0];
   params.pinMode = "left-edge";
   params.gravity = 2.5;
   params.damping = 0.02;
@@ -613,6 +708,8 @@ function applySandbox() {
   clothCfg.numX = 40;
   clothCfg.numY = 40;
   clothCfg.spacing = 2.0 / 40;
+  clothCfg.plane = "xy";
+  clothCfg.origin = [0, 0, 0];
   params.pinMode = "two-corners";
   params.gravity = 9.81;
   params.damping = 0.003;
@@ -634,9 +731,63 @@ function applySandbox() {
   refreshGui();
 }
 
+// 2枚の水平な布を球に落として重ねる (布同士の衝突デモ)
+function applyTwoCloths() {
+  params.gravity = 9.81;
+  params.damping = 0.02;
+  params.substeps = 15;
+  params.pinMode = "none";
+  params.clothColor = "#b6bac2";
+  clothMaterial.color.set(params.clothColor);
+
+  // 球体を中央に置く
+  params.sphereObstacle = true;
+  sphereMesh.visible = true;
+  sphereMesh.position.set(0, -0.5, 0);
+
+  // 主布: 水平シート (低い方)
+  clothCfg.numX = 40;
+  clothCfg.numY = 40;
+  clothCfg.spacing = 0.05;
+  clothCfg.plane = "xz";
+  clothCfg.origin = [-0.1, 0.6, 0];
+  buildCloth(); // extraCloths もクリアされる
+
+  // 副布: もう1枚を少し上・横にずらして落とす
+  const c2 = new ClothPhysics({
+    numX: 40,
+    numY: 40,
+    spacing: 0.05,
+    plane: "xz",
+    origin: [0.1, 1.1, 0.05],
+    totalMass: 1.0,
+  });
+  applyParamsToClothObj(c2, { pinMode: "none" });
+  addExtraCloth(c2, "#d99a5b"); // 暖色で見分ける
+
+  collision.selfCollision = true;
+  collision.clothCollision = true;
+
+  wind.enabled = false;
+  params.windEnabled = false;
+  wind.wave.enabled = false;
+
+  floorGroup.setVisible(true);
+  overlays.show = true;
+  renderer.toneMappingExposure = 1.0;
+  post.enabled = false;
+  syncPostToggles();
+
+  camera.position.set(0, 1.2, 4.2);
+  controls.target.set(0, -0.3, 0);
+  controls.update();
+  refreshGui();
+}
+
 const fScene = gui.addFolder("シーンプリセット");
 fScene.add({ silk: applySilkRibbon }, "silk").name("🎬 シルクのリボン");
 fScene.add({ sandbox: applySandbox }, "sandbox").name("🧪 サンドボックス");
+fScene.add({ two: applyTwoCloths }, "two").name("🧻 2枚の布 (衝突)");
 
 // ---------------------------------------------------------------------------
 // マウス操作
@@ -749,11 +900,18 @@ function animate() {
 
   if (!params.paused) {
     wind.update(dt);
-    cloth.simulate(dt, params.substeps, wind.enabled ? wind : null);
+    stepWorld(dt, params.substeps);
 
     clothGeometry.attributes.position.needsUpdate = true;
     clothGeometry.attributes.normal.needsUpdate = true;
     clothGeometry.computeBoundingSphere();
+
+    // 副布のジオメトリも更新
+    for (const r of extraRenders) {
+      r.geometry.attributes.position.needsUpdate = true;
+      r.geometry.attributes.normal.needsUpdate = true;
+      r.geometry.computeBoundingSphere();
+    }
 
     if (params.showWireframe) {
       // ワイヤーフレームは位置更新のたびに作り直すと重いので簡易的に更新

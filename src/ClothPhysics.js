@@ -15,10 +15,18 @@ export class ClothPhysics {
    * @param {number} opts.spacing       質点間の間隔
    * @param {number} [opts.totalMass]   布全体の質量
    */
-  constructor({ numX = 30, numY = 30, spacing = 0.1, totalMass = 1.0 } = {}) {
+  constructor({
+    numX = 30,
+    numY = 30,
+    spacing = 0.1,
+    totalMass = 1.0,
+    plane = "xy", // "xy"=垂直に吊るす / "xz"=水平なシート
+    origin = [0, 0, 0], // 布の中心位置
+  } = {}) {
     this.numX = numX;
     this.numY = numY;
     this.spacing = spacing;
+    this.plane = plane;
 
     this.numParticles = (numX + 1) * (numY + 1);
 
@@ -37,15 +45,29 @@ export class ClothPhysics {
     // 質点をXZ平面ではなくXY平面 → 実際にはワールドで縦に垂らすため
     // ここでは幅方向=x, 高さ方向=y として初期化し、布は縦に吊るされる。
     this.restPositions = new Float32Array(this.numParticles * 3);
+    const [ox, oy, oz] = origin;
     for (let j = 0; j <= numY; j++) {
       for (let i = 0; i <= numX; i++) {
         const id = j * (numX + 1) + i;
-        const x = (i - numX / 2) * spacing;
-        const y = (numY / 2 - j) * spacing; // 上が +y
+        const a = (i - numX / 2) * spacing;
+        const b = (numY / 2 - j) * spacing;
         // 完全に平坦・対称だと剛体の布が折れ曲がるきっかけを持てず、
-        // ピンと張った板のまま静止してしまう。ごく小さな z 方向の揺らぎを
-        // 与えて対称性を崩し、重力で自然にドレープ（垂れ下がり）させる。
-        const z = Math.sin(i * 0.7) * Math.cos(j * 0.9) * spacing * 0.25;
+        // ピンと張った板のまま静止してしまう。ごく小さな揺らぎを与えて
+        // 対称性を崩し、重力で自然にドレープ（垂れ下がり）させる。
+        const wobble = Math.sin(i * 0.7) * Math.cos(j * 0.9) * spacing * 0.25;
+
+        let x, y, z;
+        if (plane === "xz") {
+          // 水平なシート: グリッドを XZ 平面に置き、高さ y はほぼ一定
+          x = ox + a;
+          y = oy + wobble;
+          z = oz + b;
+        } else {
+          // 垂直に吊るす: 幅=x, 高さ=y
+          x = ox + a;
+          y = oy + b;
+          z = oz + wobble;
+        }
         this.pos[id * 3] = x;
         this.pos[id * 3 + 1] = y;
         this.pos[id * 3 + 2] = z;
@@ -191,6 +213,18 @@ export class ClothPhysics {
       this._postSolve(sdt);
     }
     this.computeNormals();
+  }
+
+  // 複数の布を歩調を合わせてステップし、その間に衝突解決を挟むための公開API。
+  // (main 側で preSolve → solve → 衝突 → postSolve の順に全布を回す)
+  preSolve(dt, wind = null) {
+    this._preSolve(dt, wind);
+  }
+  solveConstraints(dt) {
+    this._solve(dt);
+  }
+  postSolve(dt) {
+    this._postSolve(dt);
   }
 
   _preSolve(dt, wind) {
