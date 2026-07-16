@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cloth Simulation — XPBD</title>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 100%; height: 100%; overflow: hidden; background: #16181d; }
+      #app { position: fixed; inset: 0; }
+      #info {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        color: #d7dbe3;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-size: 13px;
+        line-height: 1.5;
+        pointer-events: none;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+      }
+      #info b { color: #fff; }
+      #stats {
+        position: fixed;
+        bottom: 12px;
+        left: 12px;
+        color: #8b93a3;
+        font-family: "SF Mono", Menlo, monospace;
+        font-size: 12px;
+        pointer-events: none;
+      }
+      #wind-gauge {
+        position: fixed;
+        bottom: 44px;
+        left: 12px;
+        width: 220px;
+        color: #d7dbe3;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-size: 12px;
+        pointer-events: none;
+        display: none;
+      }
+      #wind-gauge .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 4px;
+      }
+      #wind-gauge .label { color: #9aa2b1; }
+      #wind-gauge .value { font-variant-numeric: tabular-nums; }
+      #wind-bar {
+        height: 8px;
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+      #wind-bar-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 4px;
+        transition: width 0.08s linear;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="info">
+      <b>Cloth Simulation (XPBD)</b><br />
+      布の上をドラッグ → つかむ / 何もない所をドラッグ → 視点回転 / ホイール(2本指) → ズーム
+    </div>
+    <div id="wind-gauge">
+      <div class="row">
+        <span class="label">💨 風</span>
+        <span class="value"><span id="wind-value">0.0</span> <span id="wind-beaufort"></span></span>
+      </div>
+      <div id="wind-bar"><div id="wind-bar-fill"></div></div>
+    </div>
+    <div id="stats"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
