@@ -72,3 +72,7 @@ npm run dev
 - テクスチャ・法線マップによる質感
 - 空気抵抗の面積ベース精密化
 - GPU (compute shader) 化による大規模化
+
+---
+
+(C) ZiWorksLab / terada@ziworkslab.com
