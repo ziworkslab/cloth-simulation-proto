@@ -554,6 +554,10 @@ fWind.add(params, "windDirX", -1, 1, 0.01).name("風向 X").onChange(updateWindD
 fWind.add(params, "windDirY", -1, 1, 0.01).name("風向 Y").onChange(updateWindDir);
 fWind.add(params, "windDirZ", -1, 1, 0.01).name("風向 Z").onChange(updateWindDir);
 
+const fAero = fWind.addFolder("空気抵抗");
+fAero.add(wind, "areaDrag").name("面積ベース (精密)");
+fAero.add(wind, "dragCoeff", 0, 4, 0.05).name("抗力係数");
+
 const fWave = fWind.addFolder("進行波 (うねり)");
 fWave.add(wind.wave, "enabled").name("有効");
 fWave.add(wind.wave, "amplitude", 0, 20, 0.1).name("強さ");

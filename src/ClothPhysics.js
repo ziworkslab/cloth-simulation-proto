@@ -233,27 +233,27 @@ export class ClothPhysics {
     const gy = gravity[1] * dt;
     const gz = gravity[2] * dt;
 
+    // Pass 1: 重力 + 質点ごとの風 (うねり波 + 単純抗力)
     for (let id = 0; id < this.numParticles; id++) {
-      if (invMass[id] === 0) {
-        prev[id * 3] = pos[id * 3];
-        prev[id * 3 + 1] = pos[id * 3 + 1];
-        prev[id * 3 + 2] = pos[id * 3 + 2];
-        continue;
-      }
-      // 重力
+      if (invMass[id] === 0) continue;
       vel[id * 3] += gx;
       vel[id * 3 + 1] += gy;
       vel[id * 3 + 2] += gz;
+      if (wind) wind.applyTo(this, id, dt);
+    }
 
-      // 風力 (質点の法線と風向きに応じた抗力)
-      if (wind) {
-        wind.applyTo(this, id, dt);
-      }
+    // Pass 2: 面積ベースの空気抵抗 (三角形ごと)。有効時のみ。
+    if (wind && wind.areaDrag) {
+      wind.applyAero(this, dt);
+    }
 
-      // 予測位置の更新 (前回位置を保存)
+    // Pass 3: 予測位置の更新 (前回位置を保存) と衝突
+    for (let id = 0; id < this.numParticles; id++) {
       prev[id * 3] = pos[id * 3];
       prev[id * 3 + 1] = pos[id * 3 + 1];
       prev[id * 3 + 2] = pos[id * 3 + 2];
+      if (invMass[id] === 0) continue;
+
       pos[id * 3] += vel[id * 3] * dt;
       pos[id * 3 + 1] += vel[id * 3 + 1] * dt;
       pos[id * 3 + 2] += vel[id * 3 + 2] * dt;

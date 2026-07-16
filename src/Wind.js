@@ -20,6 +20,11 @@ export class Wind {
     this.time = 0;
     this.waveTime = 0;
 
+    // 面積ベースの空気抵抗。ON にすると質点ごとの単純抗力の代わりに、
+    // 三角形の実面積 × 相対風速の法線成分で抗力を計算する (より布らしい)。
+    this.areaDrag = false;
+    this.dragCoeff = 1.2; // 面積ベース時の抗力の強さ
+
     // 進行波: 布を横切る滑らかな大きなうねり (シルクのリボン表現用)
     this.wave = {
       enabled: false,
@@ -77,7 +82,8 @@ export class Wind {
     const py = cloth.pos[id * 3 + 1];
 
     // --- 通常の風 (法線方向の抗力 + 乱流) ---
-    if (this.strength !== 0) {
+    // 面積ベース抗力が有効なときは、質点ごとの単純抗力は使わない (二重適用を避ける)。
+    if (this.strength !== 0 && !this.areaDrag) {
       const w = this._normalizedDir(this._w);
       const strength = this.strength * this.gustAt(px, py);
       const rvx = w[0] * strength - cloth.vel[id * 3];
@@ -101,6 +107,72 @@ export class Wind {
       const phase = k * (px + 0.3 * py) - this.waveTime;
       const a = this.wave.amplitude * Math.sin(phase);
       cloth.vel[id * 3 + 2] += a * dt;
+    }
+  }
+
+  /**
+   * 面積ベースの空気抵抗を三角形ごとに適用する (ClothPhysics._preSolve から呼ばれる)。
+   *
+   * 各三角形について、面の実面積 A と面法線 n を求め、相対風速 (風速 - 面の速度) の
+   * 法線成分 vn に比例した抗力を面法線方向へ与える。力は面積に比例するので、
+   * 引き伸ばされて面積が増えた面ほど強く風を受ける。3頂点に等分する。
+   *
+   * 力の大きさを間隔基準の面積 (spacing²) で正規化し、質点ごとモデルと近い強さにする。
+   */
+  applyAero(cloth, dt) {
+    if (!this.enabled || this.strength === 0) return;
+
+    const w = this._normalizedDir(this._w);
+    const idx = cloth.indices;
+    const pos = cloth.pos;
+    const vel = cloth.vel;
+    const invRef = 1.0 / (cloth.spacing * cloth.spacing); // 基準面積で正規化
+
+    for (let t = 0; t < idx.length; t += 3) {
+      const a = idx[t] * 3;
+      const b = idx[t + 1] * 3;
+      const c = idx[t + 2] * 3;
+
+      // 面の中心 (突風サンプル用)
+      const cx = (pos[a] + pos[b] + pos[c]) / 3;
+      const cy = (pos[a + 1] + pos[b + 1] + pos[c + 1]) / 3;
+      const s = this.strength * this.gustAt(cx, cy);
+
+      // 相対風速 = 風速 - 面の平均速度
+      const rvx = w[0] * s - (vel[a] + vel[b] + vel[c]) / 3;
+      const rvy = w[1] * s - (vel[a + 1] + vel[b + 1] + vel[c + 1]) / 3;
+      const rvz = w[2] * s - (vel[a + 2] + vel[b + 2] + vel[c + 2]) / 3;
+
+      // 面法線 (未正規化) と面積
+      const e1x = pos[b] - pos[a];
+      const e1y = pos[b + 1] - pos[a + 1];
+      const e1z = pos[b + 2] - pos[a + 2];
+      const e2x = pos[c] - pos[a];
+      const e2y = pos[c + 1] - pos[a + 1];
+      const e2z = pos[c + 2] - pos[a + 2];
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nlen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (nlen < 1e-12) continue;
+      const area = 0.5 * nlen;
+      nx /= nlen;
+      ny /= nlen;
+      nz /= nlen;
+
+      // 法線成分に比例した抗力を、面積で重み付けして3頂点に等分
+      const vn = rvx * nx + rvy * ny + rvz * nz;
+      const scale = (this.dragCoeff * vn * area * invRef * dt) / 3;
+
+      vel[a] += nx * scale;
+      vel[a + 1] += ny * scale;
+      vel[a + 2] += nz * scale;
+      vel[b] += nx * scale;
+      vel[b + 1] += ny * scale;
+      vel[b + 2] += nz * scale;
+      vel[c] += nx * scale;
+      vel[c + 1] += ny * scale;
+      vel[c + 2] += nz * scale;
     }
   }
 }
