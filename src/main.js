@@ -16,6 +16,7 @@ import { Wind } from "./Wind.js";
 import { Grabber } from "./Grabber.js";
 import { createFabricTextures } from "./FabricTexture.js";
 import { ClothCollision } from "./ClothCollision.js";
+import { GpuCloth } from "./GpuCloth.js";
 
 // ---------------------------------------------------------------------------
 // シーン基本セットアップ
@@ -152,6 +153,11 @@ const collision = {
 
 // 布メッシュの分割数・間隔・向き (解像度スライダ / プリセットが更新する)
 const clothCfg = { numX: 40, numY: 40, spacing: 2.0 / 40, plane: "xy", origin: [0, 0, 0] };
+
+// GPU 大規模モード
+let gpuMode = false;
+let gpuCloth = null;
+const gpuCfg = { res: 128, substeps: 30, stiffness: 30000, damping: 0.03, windDrag: 6 };
 
 // 風向き矢印・ピンマーカー等のオーバーレイ表示 (シネマティック時は非表示)
 const overlays = { show: true };
@@ -669,6 +675,7 @@ function refreshGui() {
 
 // リファレンス動画のような「流れるシルクのリボン」
 function applySilkRibbon() {
+  exitGpuMode();
   clothCfg.numX = 96;
   clothCfg.numY = 30;
   clothCfg.spacing = 0.05;
@@ -709,6 +716,7 @@ function applySilkRibbon() {
 
 // インタラクティブなサンドボックス (元の設定)
 function applySandbox() {
+  exitGpuMode();
   clothCfg.numX = 40;
   clothCfg.numY = 40;
   clothCfg.spacing = 2.0 / 40;
@@ -737,6 +745,7 @@ function applySandbox() {
 
 // 2枚の水平な布を球に落として重ねる (布同士の衝突デモ)
 function applyTwoCloths() {
+  exitGpuMode();
   params.gravity = 9.81;
   params.damping = 0.02;
   params.substeps = 15;
@@ -788,10 +797,83 @@ function applyTwoCloths() {
   refreshGui();
 }
 
+// GPU 大規模モードを抜けて CPU 布に戻す
+function exitGpuMode() {
+  if (gpuCloth) {
+    scene.remove(gpuCloth.mesh);
+    gpuCloth.dispose();
+    gpuCloth = null;
+  }
+  gpuMode = false;
+  if (clothMesh) clothMesh.visible = true;
+}
+
+// GPU (GPGPU) で動く大規模クロス
+function applyGpuLarge() {
+  // CPU 布・副布を隠す
+  if (clothMesh) clothMesh.visible = false;
+  if (wireMesh) wireMesh.visible = false;
+  clearExtraCloths();
+
+  // GPU 布を (再) 生成
+  if (gpuCloth) {
+    scene.remove(gpuCloth.mesh);
+    gpuCloth.dispose();
+  }
+  const res = gpuCfg.res;
+  const spacing = 3.0 / res; // 幅 ~3 の布
+  gpuCloth = new GpuCloth(renderer, { res, spacing, floorY: FLOOR_Y });
+  gpuCloth.setColor(params.clothColor);
+  gpuCloth.setSphere(
+    params.sphereObstacle
+      ? {
+          center: [sphereMesh.position.x, sphereMesh.position.y, sphereMesh.position.z],
+          radius: sphereRadius,
+        }
+      : null
+  );
+  scene.add(gpuCloth.mesh);
+  gpuMode = true;
+
+  // 風を有効化して大きくはためかせる
+  wind.enabled = true;
+  params.windEnabled = true;
+  wind.strength = 6;
+  params.windStrength = 6;
+  wind.turbulence = 0.6;
+  params.windTurbulence = 0.6;
+  wind.direction[0] = 0.6; wind.direction[1] = 0.1; wind.direction[2] = 1.0;
+  params.windDirX = 0.6; params.windDirY = 0.1; params.windDirZ = 1.0;
+
+  floorGroup.setVisible(true);
+  overlays.show = false; // ピンマーカー等は GPU 布に無いので隠す
+  post.enabled = false;
+  syncPostToggles();
+  renderer.toneMappingExposure = 1.0;
+
+  camera.position.set(0, 0.2, 4.6);
+  controls.target.set(0, -0.4, 0);
+  controls.update();
+  refreshGui();
+}
+
 const fScene = gui.addFolder("シーンプリセット");
 fScene.add({ silk: applySilkRibbon }, "silk").name("🎬 シルクのリボン");
 fScene.add({ sandbox: applySandbox }, "sandbox").name("🧪 サンドボックス");
 fScene.add({ two: applyTwoCloths }, "two").name("🧻 2枚の布 (衝突)");
+fScene.add({ gpu: applyGpuLarge }, "gpu").name("⚡ GPU 大規模");
+
+const fGpu = gui.addFolder("GPU設定");
+fGpu
+  .add(gpuCfg, "res", [64, 96, 128, 192, 256])
+  .name("解像度")
+  .onChange(() => {
+    if (gpuMode) applyGpuLarge(); // 再生成
+  });
+fGpu.add(gpuCfg, "substeps", 5, 60, 1).name("サブステップ");
+fGpu.add(gpuCfg, "stiffness", 2000, 120000, 500).name("剛性 (バネ)");
+fGpu.add(gpuCfg, "damping", 0, 0.1, 0.005).name("減衰");
+fGpu.add(gpuCfg, "windDrag", 0, 20, 0.1).name("風の抗力");
 
 // ---------------------------------------------------------------------------
 // マウス操作
@@ -903,24 +985,36 @@ function animate() {
   const dt = Math.min(rawDt, 1 / 30); // スパイク対策で上限を設ける
 
   if (!params.paused) {
-    wind.update(dt);
-    stepWorld(dt, params.substeps);
+    if (gpuMode && gpuCloth) {
+      // GPU 大規模モード: 計算も描画用の位置更新も GPU 側で完結
+      wind.update(dt);
+      gpuCloth.update(dt, gpuCfg.substeps, {
+        gravity: params.gravity,
+        wind,
+        stiffness: gpuCfg.stiffness,
+        damping: gpuCfg.damping,
+        windDrag: gpuCfg.windDrag,
+      });
+    } else {
+      wind.update(dt);
+      stepWorld(dt, params.substeps);
 
-    clothGeometry.attributes.position.needsUpdate = true;
-    clothGeometry.attributes.normal.needsUpdate = true;
-    clothGeometry.computeBoundingSphere();
+      clothGeometry.attributes.position.needsUpdate = true;
+      clothGeometry.attributes.normal.needsUpdate = true;
+      clothGeometry.computeBoundingSphere();
 
-    // 副布のジオメトリも更新
-    for (const r of extraRenders) {
-      r.geometry.attributes.position.needsUpdate = true;
-      r.geometry.attributes.normal.needsUpdate = true;
-      r.geometry.computeBoundingSphere();
-    }
+      // 副布のジオメトリも更新
+      for (const r of extraRenders) {
+        r.geometry.attributes.position.needsUpdate = true;
+        r.geometry.attributes.normal.needsUpdate = true;
+        r.geometry.computeBoundingSphere();
+      }
 
-    if (params.showWireframe) {
-      // ワイヤーフレームは位置更新のたびに作り直すと重いので簡易的に更新
-      wireMesh.geometry.dispose();
-      wireMesh.geometry = new THREE.WireframeGeometry(clothGeometry);
+      if (params.showWireframe) {
+        // ワイヤーフレームは位置更新のたびに作り直すと重いので簡易的に更新
+        wireMesh.geometry.dispose();
+        wireMesh.geometry = new THREE.WireframeGeometry(clothGeometry);
+      }
     }
   }
 
@@ -942,7 +1036,12 @@ function animate() {
     frameCount = 0;
     accumTime = 0;
   }
-  statsEl.textContent = `${displayedFps} fps  |  ${cloth.numParticles} 質点  |  ${cloth.indices.length / 3} 三角形`;
+  if (gpuMode && gpuCloth) {
+    const n = gpuCloth.numParticles;
+    statsEl.textContent = `${displayedFps} fps  |  GPU  |  ${n.toLocaleString()} 質点  |  ${((gpuCloth.res - 1) ** 2 * 2).toLocaleString()} 三角形`;
+  } else {
+    statsEl.textContent = `${displayedFps} fps  |  ${cloth.numParticles} 質点  |  ${cloth.indices.length / 3} 三角形`;
+  }
 }
 animate();
 
